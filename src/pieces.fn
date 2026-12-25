@@ -1,0 +1,159 @@
+package textwrap
+
+import std.text
+import unicode
+import vec
+
+// The parts of a line that stay together. Each has its columns, and whether a
+// blank stood before it.
+struct pieces {
+    texts vec.Vec<String>
+    widths vec.Words
+    spaces vec.Words
+
+    fn count(self) usize {
+        self.widths.Len()
+    }
+
+    fn put(&self, value String, isSpaced bool) void {
+        self.widths.Push(unicode.Width(value))
+        self.spaces.Push(1 if isSpaced else 0)
+        self.texts.Push(text.Copy(value))
+    }
+
+    fn textAt(self, at usize) String {
+        const out = self.texts.At(at, text.Copy) else {
+            return ""
+        }
+        out
+    }
+
+    // Writes the pieces from one place to another in one line.
+    fn line(self, from usize, end usize) String {
+        var out = vec.NewText()
+        var at = from
+        while at < end {
+            if at > from && self.spaces.At(at) == 1 {
+                out.Add(" ")
+            }
+            out.Add(self.textAt(at))
+            at += 1
+        }
+        out.Take()
+    }
+}
+
+fn firstCode(value String) u64 {
+    const codes = unicode.Codes(value)
+    if codes.IsEmpty() return 0
+    codes.At(0)
+}
+
+fn isBlank(code u64) bool {
+    code == 32 || (code >= 9 && code <= 13)
+}
+
+fn isWordly(code u64) bool {
+    unicode.IsLetter(code) || unicode.IsNumber(code)
+}
+
+// Collects the pieces of a line.
+struct cutter {
+    out pieces
+    word vec.Text
+    // Holds the columns of the word so far.
+    width u64
+    most u64
+    breaks bool
+    isSpaced bool
+    // Holds the last two characters of the word.
+    last u64
+    before u64
+
+    fn close(&self) void {
+        if self.word.Len() == 0 return
+        const word = self.word.Take()
+        self.out.put(word, self.isSpaced)
+        self.isSpaced = false
+        self.width = 0
+        self.last = 0
+        self.before = 0
+    }
+
+    fn take(&self, sign String) void {
+        const code = firstCode(sign)
+        if isBlank(code) {
+            self.close()
+            self.isSpaced = true
+            return
+        }
+        const width = unicode.Width(sign)
+        if self.mayBreak(code, width) {
+            self.close()
+        }
+        self.word.Add(sign)
+        self.width += width
+        self.before = self.last
+        self.last = code
+    }
+
+    // Tells whether a line may end before a character of a word.
+    fn mayBreak(self, code u64, width u64) bool {
+        if self.word.Len() == 0 return false
+        if self.breaks && self.width + width > self.most return true
+        if self.last == 45 && isWordly(code) && isWordly(self.before) {
+            return true
+        }
+        const isWide = width == 2 || widthOf(self.last) == 2
+        isWide && !isClosing(code) && !isOpening(self.last)
+    }
+}
+
+fn widthOf(code u64) u64 {
+    var one = vec.NewWords()
+    one.Push(code)
+    unicode.Width(unicode.FromCodes(one))
+}
+
+// Tells whether a mark must not start a line, such as a full stop.
+fn isClosing(code u64) bool {
+    const kind = unicode.Category(code)
+    kind == "Pe" || kind == "Pf" || kind == "Po"
+}
+
+// Tells whether a mark must not end a line, such as an open bracket.
+fn isOpening(code u64) bool {
+    const kind = unicode.Category(code)
+    kind == "Ps" || kind == "Pi"
+}
+
+fn piecesOf(line String, most u64, breaks bool) pieces {
+    var cutter = cutter {
+        out = pieces {
+            texts = vec.New<String>()
+            widths = vec.NewWords()
+            spaces = vec.NewWords()
+        }
+        word = vec.NewText()
+        width = 0
+        most = most
+        breaks = breaks
+        isSpaced = false
+        last = 0
+        before = 0
+    }
+    unicode.Graphemes(line).Each(
+        fn(at usize, sign String) void capture(&cutter) {
+            cutter.take(sign)
+        }
+    )
+    cutter.close()
+    finished($cutter)
+}
+
+fn finished($done cutter) pieces {
+    const cutter {
+        out word width most breaks isSpaced last before
+    } = done
+    out
+}

@@ -1,0 +1,142 @@
+package textwrap
+
+import jsontree
+import std.format
+import std.fs
+import std.parse
+import std.text
+import unicode
+import vec
+
+fn read(line String) String {
+    const document = jsontree.Parse(line) else {
+        panic("no JSON: " + line)
+    }
+    const out = document.AsString(document.Root()) else {
+        panic("no text: " + line)
+    }
+    out
+}
+
+// Returns the squares of the free columns of all lines but the last.
+fn costOfLines(lines vec.Vec<String>, width u64) String {
+    const last = lines.Len() - 1
+    var out u64 = 0
+    lines.Each(fn(at usize, line String) void capture(last, width, &out) {
+        const used = unicode.Width(line)
+        if used > width {
+            panic("a line is too long: " + line)
+        }
+        if at < last {
+            out += (width - used) * (width - used)
+        }
+    })
+    format.U64(out)
+}
+
+fn answer(kind String, width u64, value String) String {
+    if kind == "shorten" return Shorten(value, width, " [...]")
+    if kind == "dedent" return Dedent(value)
+    if kind == "indent" return Indent(value, "> ")
+    var layout = layoutOf(kind, width)
+    if kind == "even" {
+        layout.Even = true
+        return costOfLines(layout.Wrap(value), width)
+    }
+    layout.Fill(value)
+}
+
+fn layoutOf(kind String, width u64) Layout {
+    var layout = NewLayout(width)
+    if kind == "list" {
+        layout.First = "- "
+        layout.Rest = "  "
+    }
+    if kind == "hang" {
+        layout.Rest = "    "
+    }
+    if kind == "start" {
+        layout.First = "    "
+    }
+    layout
+}
+
+test "texts are broken as Python does" {
+    const file = fs.ReadTextSync("testdata/vectors.jsonl", 4194304) else {
+        panic("cannot read the vectors")
+    }
+    var lines = vec.New<String>()
+    eachLine(file, fn(line String) void capture(&lines) {
+        lines.Push(text.Copy(line))
+    })
+    var seen usize = 0
+    var at usize = 0
+    while at + 4 <= lines.Len() {
+        var parts = vec.New<String>()
+        var next usize = 0
+        while next < 4 {
+            const line = lines.At(at + next, text.Copy) else {
+                panic("the vectors are cut short")
+            }
+            parts.Push(read(line))
+            next += 1
+        }
+        at += 4
+        seen += 1
+        check(parts)
+    }
+    expect(seen == 1800)
+}
+
+fn check(parts vec.Vec<String>) void {
+    const kind = partOf(parts, 0)
+    const width = parse.U64(partOf(parts, 1)) else {
+        panic("no width")
+    }
+    const value = partOf(parts, 2)
+    const found = answer(kind, width, value)
+    if found != partOf(parts, 3) {
+        panic(kind + " of\n" + value + "\nis\n" + found + "\nnot\n" +
+            partOf(parts, 3))
+    }
+}
+
+fn partOf(parts vec.Vec<String>, at usize) String {
+    const out = parts.At(at, text.Copy) else {
+        panic("a part is missing")
+    }
+    out
+}
+
+test "columns count, not bytes" {
+    expect(Fill("perché città", 6) == "perché\ncittà")
+    expect(Fill("日本語です。はい", 6) == "日本語\nです。\nはい")
+    // A full stop does not start a line, and a bracket does not end one.
+    expect(Fill("日本語。", 6) == "日本\n語。")
+    expect(Fill("日本「語」", 6) == "日本\n「語」")
+    expect(Fill("a👩‍👩‍👧b", 2) == "a\n👩‍👩‍👧\nb")
+}
+
+test "words break after their hyphens" {
+    expect(Fill("a well-known word", 7) == "a well-\nknown\nword")
+    expect(Fill("run --all now", 5) == "run\n--all\nnow")
+    expect(Fill("a no break", 5) == "a\nno br\neak")
+}
+
+test "long words stay whole when asked" {
+    var layout = NewLayout(4)
+    layout.Breaks = false
+    expect(layout.Fill("a longest word") == "a\nlongest\nword")
+    layout.Even = true
+    expect(layout.Fill("a longest word") == "a\nlongest\nword")
+}
+
+test "nothing is a text too" {
+    expect(Fill("", 5) == "" && Fill(" \n ", 5) == "\n")
+    expect(Fill("ab", 0) == "a\nb" && Dedent("") == "")
+    expect(Indent("", "> ") == "" && Shorten("", 0, "...") == "")
+    var layout = NewLayout(3)
+    layout.First = "----"
+    expect(layout.Fill("") == "")
+    expect(layout.Fill("ab") == "----a\nb")
+}

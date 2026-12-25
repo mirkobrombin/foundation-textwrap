@@ -1,0 +1,308 @@
+package textwrap
+
+import std.text
+import unicode
+import vec
+
+// How to break a text into lines.
+struct Layout {
+    // Holds the most columns of a line, with what stands before it.
+    Width u64
+    // Holds what stands before the first line, such as `- `.
+    First String
+    // Holds what stands before every other line.
+    Rest String
+    // Tells whether to cut words that are longer than a line.
+    Breaks bool
+    // Tells whether to make the lines about as long as each other. Otherwise
+    // each line takes as much as it can.
+    Even bool
+
+    // Breaks a text into lines. A line break of the text stays one, and other
+    // blanks between words become a single one.
+    fn Wrap(self, value String) vec.Vec<String> {
+        var out = vec.New<String>()
+        const layout = self.copy()
+        eachLine(value, fn(line String) void capture(layout, &out) {
+            layout.wrapLine(line, &out)
+        })
+        out
+    }
+
+    // Breaks a text into lines, and returns them with line breaks between them.
+    fn Fill(self, value String) String {
+        joined(self.Wrap(value))
+    }
+
+    fn copy(self) Layout {
+        Layout {
+            Width = self.Width
+            First = text.Copy(self.First)
+            Rest = text.Copy(self.Rest)
+            Breaks = self.Breaks
+            Even = self.Even
+        }
+    }
+
+    fn start(self, isFirst bool) String {
+        if isFirst return text.Copy(self.First)
+        text.Copy(self.Rest)
+    }
+
+    // Returns the columns that are left for the words of a line.
+    fn room(self, isFirst bool) u64 {
+        const start = unicode.Width(self.start(isFirst))
+        if start >= self.Width return 1
+        self.Width - start
+    }
+
+    fn wrapLine(self, line String, &out vec.Vec<String>) void {
+        const first = self.room(out.IsEmpty())
+        const rest = self.room(false)
+        const most = first if first < rest else rest
+        const pieces = piecesOf(line, most, self.Breaks)
+        if pieces.count() == 0 {
+            out.Push("")
+            return
+        }
+        const ends = endsOf(pieces, first, rest, self.Even)
+        var from usize = 0
+        var at usize = 0
+        while at < ends.Len() {
+            const end = usize.From(ends.At(at))
+            const start = self.start(out.IsEmpty())
+            out.Push(start + pieces.line(from, end))
+            from = end
+            at += 1
+        }
+    }
+}
+
+// Returns a layout of some columns, without anything before the lines, that
+// cuts words that are too long.
+fn NewLayout(width u64) Layout {
+    Layout { Width = width First = "" Rest = "" Breaks = true Even = false }
+}
+
+fn endsOf(pieces pieces, first u64, rest u64, isEven bool) vec.Words {
+    if isEven return evenEnds(pieces, first, rest)
+    fullEnds(pieces, first, rest)
+}
+
+// Ends each line at the last piece that has room.
+fn fullEnds(pieces pieces, first u64, rest u64) vec.Words {
+    var out = vec.NewWords()
+    var room = first
+    var used = pieces.widths.At(0)
+    var at usize = 1
+    while at < pieces.count() {
+        const more = pieces.spaces.At(at) + pieces.widths.At(at)
+        if used + more > room {
+            out.Push(u64.From(at))
+            room = rest
+            used = pieces.widths.At(at)
+        } else {
+            used += more
+        }
+        at += 1
+    }
+    out.Push(u64.From(at))
+    out
+}
+
+// Ends the lines where the squares of the columns left free are the least in
+// sum. The last line does not count, for it may be short.
+fn evenEnds(pieces pieces, first u64, rest u64) vec.Words {
+    const count = pieces.count()
+    // Holds the least cost of the pieces from each place on, and where the
+    // line that starts there ends.
+    var costs = vec.NewWords()
+    costs.Resize(count + 1, 0)
+    var ends = vec.NewWords()
+    ends.Resize(count + 1, 0)
+    var from = count
+    while from > 0 {
+        from -= 1
+        const room = first if from == 0 else rest
+        const best = bestEnd(pieces, costs, from, room)
+        costs.Set(from, best.cost)
+        ends.Set(from, u64.From(best.end))
+    }
+    var out = vec.NewWords()
+    var at usize = 0
+    while at < count {
+        const end = ends.At(at)
+        out.Push(end)
+        at = usize.From(end)
+    }
+    out
+}
+
+struct ending {
+    end usize
+    cost u64
+}
+
+fn bestEnd(
+    pieces pieces,
+    costs vec.Words,
+    from usize,
+    room u64
+) ending {
+    const count = pieces.count()
+    var used = pieces.widths.At(from)
+    var end = from + 1
+    var best = ending { end = end cost = costOf(costs, end, used, room) }
+    while end < count {
+        used += pieces.spaces.At(end) + pieces.widths.At(end)
+        if used > room {
+            break
+        }
+        end += 1
+        const cost = costOf(costs, end, used, room)
+        if cost <= best.cost {
+            best = ending { end = end cost = cost }
+        }
+    }
+    best
+}
+
+fn costOf(costs vec.Words, end usize, used u64, room u64) u64 {
+    if end + 1 == costs.Len() return 0
+    if used >= room return costs.At(end)
+    const free = room - used
+    costs.At(end) + free * free
+}
+
+fn eachLine(value String, visit fn(String) void) void {
+    const size = text.ByteLen(value)
+    var from u64 = 0
+    var at u64 = 0
+    while at < size {
+        if byteAt(value, at) == 10 {
+            visit(part(value, from, at))
+            from = at + 1
+        }
+        at += 1
+    }
+    visit(part(value, from, size))
+}
+
+fn byteAt(value String, at u64) u64 {
+    const out = text.ByteAt(value, at) else {
+        return 0
+    }
+    out
+}
+
+fn part(value String, from u64, end u64) String {
+    const out = text.Slice(value, from, end) else {
+        return ""
+    }
+    out
+}
+
+fn joined(lines vec.Vec<String>) String {
+    var out = vec.NewText()
+    lines.Each(fn(at usize, line String) void capture(&out) {
+        if at > 0 {
+            out.Add("\n")
+        }
+        out.Add(line)
+    })
+    out.Take()
+}
+
+// Breaks a text into lines of at most some columns.
+fn Wrap(value String, width u64) vec.Vec<String> {
+    NewLayout(width).Wrap(value)
+}
+
+// Breaks a text as `Wrap`, and returns the lines with line breaks between them.
+fn Fill(value String, width u64) String {
+    NewLayout(width).Fill(value)
+}
+
+// Puts something before every line that is not blank.
+fn Indent(value String, start String) String {
+    var lines = vec.New<String>()
+    eachLine(value, fn(line String) void capture(start, &lines) {
+        if blanksOf(line) == text.ByteLen(line) {
+            lines.Push(text.Copy(line))
+            return
+        }
+        lines.Push(text.Copy(start) + line)
+    })
+    joined(lines)
+}
+
+// Returns how many bytes of blanks a line starts with.
+fn blanksOf(line String) u64 {
+    const size = text.ByteLen(line)
+    var at u64 = 0
+    while at < size && isBlank(byteAt(line, at)) {
+        at += 1
+    }
+    at
+}
+
+// Takes away the blanks that all lines start with. Lines of only blanks do not
+// count, and become empty.
+fn Dedent(value String) String {
+    var start = ""
+    var isFirst = true
+    eachLine(value, fn(line String) void capture(&start, &isFirst) {
+        const size = blanksOf(line)
+        if size == text.ByteLen(line) return
+        const blanks = part(line, 0, size)
+        if isFirst {
+            start = blanks
+            isFirst = false
+            return
+        }
+        const both = shared(start, blanks)
+        start = both
+    })
+    const size = text.ByteLen(start)
+    var lines = vec.New<String>()
+    eachLine(value, fn(line String) void capture(size, &lines) {
+        const length = text.ByteLen(line)
+        if blanksOf(line) == length {
+            lines.Push("")
+            return
+        }
+        lines.Push(part(line, size, length))
+    })
+    joined(lines)
+}
+
+// Returns what two texts start with alike.
+fn shared(other String, start String) String {
+    var size = text.ByteLen(start)
+    while size > 0 && !text.StartsWith(other, part(start, 0, size)) {
+        size -= 1
+    }
+    part(start, 0, size)
+}
+
+// Brings a text into one line of at most some columns. Words that have no room
+// are left out at the end, and a mark such as ` ...` stands for them.
+fn Shorten(value String, width u64, mark String) String {
+    const pieces = piecesOf(value, 1, false)
+    const count = pieces.count()
+    const whole = pieces.line(0, count)
+    if unicode.Width(whole) <= width return whole
+    const taken = unicode.Width(mark)
+    const room = width - taken if width > taken else 0
+    if count == 0 return ""
+    var used = pieces.widths.At(0)
+    var at usize = 0
+    while at < count && used <= room {
+        at += 1
+        if at < count {
+            used += pieces.spaces.At(at) + pieces.widths.At(at)
+        }
+    }
+    if at == 0 return part(mark, blanksOf(mark), text.ByteLen(mark))
+    pieces.line(0, at) + text.Copy(mark)
+}
